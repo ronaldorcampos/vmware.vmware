@@ -369,24 +369,32 @@ class VmwareInventoryBase(BaseInventoryPlugin, Constructable, Cacheable):
         if last_created_group:
             self.inventory.add_host(vmware_host_object.inventory_hostname, last_created_group)
 
-    def host_should_be_filtered_out(self, vmware_host_object):
+    def host_should_be_preserved(self, vmware_host_object):
         """
-            Returns true if the provided host and properties cause any of the filter expressions
-            to evaluate to true. This indicates that the host should be removed from the final
-            inventory.
-            Returns false otherwise.
+            The user can specify a list of jinja expressions as filters. If any of the expressions evaluate to false,
+            the host will be filtered out. If no expressions are given, then no hosts will be filtered out.
+            The user can use any of the host properties as variables in the jinja expressions.
         """
-        for jinja_expression in self.get_option('filter_expressions'):
+        expressions = self.get_option('filter_expressions')
+
+        if not expressions:
+            return True
+
+        preserved_state = []
+
+        for jinja_expression in expressions:
             try:
                 if self._compose(jinja_expression, vmware_host_object.properties):
-                    return True
+                    preserved_state.append((jinja_expression, True))
+                else:
+                    preserved_state.append((jinja_expression, False))
             except Exception as e:  # pylint: disable=broad-except
                 if self.get_option("strict"):
                     raise AnsibleError(
                         "Could not evaluate %s as host filter - %s" % (jinja_expression, to_native(e))
                     )
 
-        return False
+        return all(state[1] for state in preserved_state)
 
     def _handle_duplicate_host(self, existing_host_vars, new_host):
         """
@@ -410,7 +418,7 @@ class VmwareInventoryBase(BaseInventoryPlugin, Constructable, Cacheable):
     def add_host_object_from_vcenter_to_inventory(self, new_host, hostvars):
         """
             Add a new host to the inventory and populate host vars based on object properties.
-            If the host should be filtered out or if a host with the same name already exists, this method will handle that
+            If the host should not be preserved or if a host with the same name already exists, this method will handle that
             and simply return without processing the host.
             Args:
                 new_host: VmwareInventoryHost, The new host to add to the inventory
@@ -420,7 +428,7 @@ class VmwareInventoryBase(BaseInventoryPlugin, Constructable, Cacheable):
             self._handle_duplicate_host(hostvars[new_host.inventory_hostname], new_host)
             return
 
-        if self.host_should_be_filtered_out(new_host):
+        if not self.host_should_be_preserved(new_host):
             return
 
         hostvars[new_host.inventory_hostname] = new_host.properties
